@@ -1,0 +1,13 @@
+node_modules/
+.env
+dist/
+.DS_Store
+
+client/node_modules/
+client/.env
+client/db/*.json
+
+server/node_modules/
+server/.env
+server/uploads/*.pdf
+server/db/*.json
