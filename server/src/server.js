@@ -17,10 +17,14 @@ app.use(express.json());
 const UPLOADS_DIR = path.join(__dirname, '../uploads');
 const DB_DIR = path.join(__dirname, '../db');
 const SUBMISSIONS_FILE = path.join(DB_DIR, 'submissions.json');
+const PROCTORING_DIR = path.join(DB_DIR, 'proctoring');
+const EVIDENCE_DIR = path.join(UPLOADS_DIR, 'evidence');
 
 // Ensure directories exist
 fs.ensureDirSync(UPLOADS_DIR);
 fs.ensureDirSync(DB_DIR);
+fs.ensureDirSync(PROCTORING_DIR);
+fs.ensureDirSync(EVIDENCE_DIR);
 
 // Initialize DB
 if (!fs.existsSync(SUBMISSIONS_FILE)) {
@@ -272,6 +276,96 @@ app.get('/api/submissions/:submissionId/export/pdf', async (req, res) => {
 app.get('/api/submissions/:submissionId/export/json', (req, res) => {
   // Redirects to standard get annotations
   res.redirect(`/api/submissions/${req.params.submissionId}/annotations`);
+});
+
+// --- Proctoring Routes ---
+
+// 10. Log Proctoring Event
+app.post('/api/submissions/:submissionId/proctoring/events', (req, res) => {
+  const { submissionId } = req.params;
+  const { type, timestamp, metadata, severity } = req.body;
+
+  const proctoringFile = path.join(PROCTORING_DIR, `${submissionId}.json`);
+  let data = { events: [], metadata: { submissionId, startedAt: new Date().toISOString() } };
+
+  if (fs.existsSync(proctoringFile)) {
+    data = fs.readJsonSync(proctoringFile);
+  }
+
+  data.events.push({
+    id: uuidv4(),
+    type,
+    timestamp: timestamp || new Date().toISOString(),
+    metadata: metadata || {},
+    severity: severity || 'info'
+  });
+
+  fs.writeJsonSync(proctoringFile, data);
+  res.json({ success: true });
+});
+
+// 11. Upload Proctoring Evidence (Clips/Snapshots)
+const evidenceUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, EVIDENCE_DIR),
+    filename: (req, file, cb) => {
+      const { submissionId } = req.params;
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      cb(null, `${submissionId}-${uniqueSuffix}-${file.originalname}`);
+    }
+  })
+});
+
+app.post('/api/submissions/:submissionId/proctoring/evidence', evidenceUpload.single('file'), (req, res) => {
+  const { submissionId } = req.params;
+  const { type, startTime, endTime } = req.body;
+
+  if (!req.file) return res.status(400).json({ error: 'No evidence file uploaded' });
+
+  const proctoringFile = path.join(PROCTORING_DIR, `${submissionId}.json`);
+  let data = { events: [], metadata: { submissionId, startedAt: new Date().toISOString() } };
+
+  if (fs.existsSync(proctoringFile)) {
+    data = fs.readJsonSync(proctoringFile);
+  }
+
+  const evidenceUrl = `/api/proctoring/evidence/${req.file.filename}`;
+
+  data.events.push({
+    id: uuidv4(),
+    type: 'evidence',
+    timestamp: new Date().toISOString(),
+    metadata: {
+      evidenceType: type, // 'video' | 'image' | 'screen'
+      url: evidenceUrl,
+      startTime,
+      endTime,
+      fileName: req.file.filename
+    },
+    severity: 'info'
+  });
+
+  fs.writeJsonSync(proctoringFile, data);
+  res.json({ success: true, url: evidenceUrl });
+});
+
+// 12. Serve Proctoring Evidence
+app.get('/api/proctoring/evidence/:filename', (req, res) => {
+  const filePath = path.join(EVIDENCE_DIR, req.params.filename);
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Evidence not found' });
+  res.sendFile(filePath);
+});
+
+// 13. Get Proctoring Timeline
+app.get('/api/submissions/:submissionId/proctoring/timeline', (req, res) => {
+  const { submissionId } = req.params;
+  const proctoringFile = path.join(PROCTORING_DIR, `${submissionId}.json`);
+
+  if (fs.existsSync(proctoringFile)) {
+    res.json(fs.readJsonSync(proctoringFile));
+  } else {
+    res.json({ events: [], metadata: { submissionId } });
+  }
 });
 
 app.listen(PORT, () => {
